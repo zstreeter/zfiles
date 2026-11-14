@@ -11,7 +11,9 @@ fi
 SIOYEK=/usr/bin/sioyek
 
 if pidof "$SIOYEK" >/dev/null; then
-    exec "$SIOYEK" "$@"
+    # plain forwarding to a running instance is ignored by this build; --new-window works
+    (($#)) && exec "$SIOYEK" --new-window "$@"
+    exec "$SIOYEK"
 fi
 
 exec "$SIOYEK" --execute-command toggle_custom_color "$@"
