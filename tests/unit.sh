@@ -461,5 +461,31 @@ if command -v ruff >/dev/null; then
     (cd "$CC" && "$REPO/common/stow/scripts/.local/bin/code-check" b.py >/dev/null) || bad "code-check flagged clean code"
 fi
 
+# --- sign: enroll a photo, stamp a PDF, signature never on disk in the clear --
+if command -v magick qpdf pdftotext ps2pdf gpg >/dev/null; then
+    S=$T/sign; mkdir -m 700 -p "$S/gnupg"
+    SB() { env -i HOME="$S" GNUPGHOME="$S/gnupg" XDG_RUNTIME_DIR="$S" PATH="$REPO/common/stow/sign/.local/bin:/usr/bin:/bin" "$@"; }
+    SB gpg --batch --passphrase '' --quick-gen-key 'sign test <t@example.invalid>' default default never 2>/dev/null
+    # The "photo": unevenly lit paper, a scrawl lower right, a stray line top left to crop away.
+    magick -size 1200x800 gradient:'#bbb-#888' -stroke '#222' -strokewidth 6 -fill none \
+        -draw 'path "M 600,600 C 700,400 800,700 1000,500"' -draw 'line 50,50 400,60' "$S/photo.jpg"
+    SB sign-enroll "$S/photo.jpg" 700x400+450+350 >/dev/null || bad "sign-enroll failed"
+    SB sign-enroll "$S/photo.jpg" 2>/dev/null && bad "sign-enroll replaced a stamp without --force"
+    # Letter page, "By:" at x 72-92 with its baseline 92pt from the top; "Acme & Co" below it.
+    printf '%%!\n/Helvetica findfont 12 scalefont setfont 72 700 moveto (By: ____________) show
+        72 600 moveto (Acme & Co) show showpage\n' | ps2pdf -sPAPERSIZE=letter - "$S/doc.pdf"
+    SB sign "$S/doc.pdf" "By:" >/dev/null || bad "sign failed"
+    pdftotext "$S/doc-signed.pdf" - | grep -q '^By: ___' || bad "sign lost the document's text layer"
+    # Pages render at 72 dpi, so 1px = 1pt.
+    eq "sign ink right of anchor" "$(magick -density 72 -background white "$S/doc-signed.pdf" -flatten \
+        -crop 150x90+100+40 -format '%[fx:minima<0.5]' info:)" 1
+    eq "sign leaves anchor untouched" "$(magick -density 72 -background white \( "$S/doc.pdf" -flatten \) \( "$S/doc-signed.pdf" -flatten \) \
+        -crop 24x16+70+80 +repage -compose difference -composite -format '%[fx:maxima<0.1]' info:)" 1
+    SB sign "$S/doc.pdf" "Acme & Co" above >/dev/null || bad "sign missed a multi-word anchor with an escaped &"
+    SB sign "$S/doc.pdf" "Nowhere" 2>/dev/null && bad "sign succeeded with a missing anchor"
+    [[ -z $(find "$S" -name '*.png') ]] || bad "sign/sign-enroll left a plaintext PNG"
+    SB gpgconf --kill all  # the throwaway keyring's agent would otherwise outlive the test
+fi
+
 ((fails)) && { echo "unit: $fails failed" >&2; exit 1; }
 echo "unit: ok"

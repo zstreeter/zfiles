@@ -35,3 +35,8 @@ whisper-cpp
 ggml-vulkan
 obs-cmd-bin
 twitch-tui
+
+# sign / sign-enroll
+qpdf
+poppler
+imagemagick

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# sign — stamp my enrolled signature onto a PDF/DOCX next to some anchor text.
+#
+#   sign FILE ANCHOR [right|above] [MATCH#=1] [WIDTH_PT=130]
+#
+# right puts it after ANCHOR (e.g. "By:"); above centers it over ANCHOR (e.g. a printed
+# name under the signature line). Writes FILE-signed.pdf beside FILE, plus FILE-signed.docx
+# when FILE is a .docx; FILE is untouched.
+# Enroll a signature first with sign-enroll.
+set -uo pipefail
+err() { echo "sign: $*" >&2; exit 1; }
+usage() { sed -n '2,8p' "$0" | sed 's/^# \?//'; }
+[[ ${1:-} == -h || ${1:-} == --help ]] && { usage; exit 0; }
+(($# >= 2 && $# <= 5)) || { usage >&2; exit 1; }
+
+in=$1 anchor=$2 where=${3:-right} n=${4:-1} w=${5:-130}
+sig=${XDG_DATA_HOME:-$HOME/.local/share}/signature/signature.png.gpg
+scale=4  # overlay pixels per point: 288 dpi keeps the stamp crisp in print
+[[ -f $in ]] || err "no such file: $in"
+[[ -f $sig ]] || err "no signature enrolled; run sign-enroll"
+[[ $where == right || $where == above ]] || err "position must be right or above, not '$where'"
+[[ $n =~ ^[1-9][0-9]*$ && $w =~ ^[1-9][0-9]*$ ]] || err "MATCH# and WIDTH_PT must be positive integers"
+base=${in##*/}
+out=${in%"$base"}${base%.*}-signed.pdf
+
+# The decrypted stamp lives here: the runtime dir is tmpfs and private to this user.
+tmp=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}") || err "cannot create a temp dir"
+trap 'rm -rf -- "$tmp"' EXIT
+
+pdf=$in
+if [[ $in != *.pdf ]]; then
+    # A private profile: with the user's own, soffice silently does nothing while LibreOffice is open.
+    soffice -env:UserInstallation="file://$tmp/lo" --headless --convert-to pdf --outdir "$tmp" "$in" >/dev/null 2>&1
+    pdf=$tmp/${base%.*}.pdf
+    [[ -f $pdf ]] || err "LibreOffice could not convert $in"
+fi
+
+gpg --quiet --decrypt "$sig" >"$tmp/sig.png" || err "could not decrypt $sig"
+read -r iw ih < <(magick identify -format '%w %h\n' "$tmp/sig.png") || err "unreadable stamp in $sig"
+# To a file, not a pipe: awk stops at the match, which would SIGPIPE pdftotext on long documents.
+pdftotext -bbox "$pdf" "$tmp/words.html" || err "cannot read text from $in"
+
+# shortcut: assumes unrotated pages with mediabox at 0,0; upgrade if a scanned/rotated PDF lands wrong.
+loc=$(awk -v a="$anchor" -v want="$n" -v where="$where" -v w="$w" -v h="$((w * ih / iw))" -v s="$scale" '
+    function at(line, k) { match(line, k "=\"-?[0-9.]+\""); return substr(line, RSTART + length(k) + 2, RLENGTH - length(k) - 3) }
+    BEGIN { na = split(a, t, " ") }
+    /<page / { p++; pw = at($0, "width"); ph = at($0, "height"); k = 0 }
+    /<word / {
+        word = $0; sub(/.*">/, "", word); sub(/<\/word>.*/, "", word)
+        gsub(/&lt;/, "<", word); gsub(/&gt;/, ">", word); gsub(/&quot;/, "\"", word); gsub(/&amp;/, "\\&", word)
+        if (word == t[k + 1]) k++; else k = (word == t[1]) ? 1 : 0
+        if (k == 1) { x0 = at($0, "xMin"); y0 = at($0, "yMin") }
+        if (k < na) next
+        k = 0
+        if (++c < want) next
+        x1 = at($0, "xMax"); y1 = at($0, "yMax")
+        if (where == "above") { x = (x0 + x1) / 2 - w / 2; y = y0 - h * 0.75 }
+        else                  { x = x1 + 6;              y = y1 - h * 0.6 }  # tails hang ~40% below the baseline
+        printf "%d %d %d %d %d %d\n", p, pw * s, ph * s, (x > 0 ? x : 0) * s, (y > 0 ? y : 0) * s, w * s
+        exit
+    }' "$tmp/words.html")
+[[ -n $loc ]] || err "anchor '$anchor' (match $n) not found in $in"
+read -r page cw ch x y sw <<<"$loc"
+
+magick -size "${cw}x${ch}" xc:none \( "$tmp/sig.png" -resize "${sw}x" \) -geometry "+$x+$y" -composite \
+    -density $((72 * scale)) -units PixelsPerInch -compress zip "$tmp/ov.pdf" || err "could not build the overlay"
+qpdf --warning-exit-0 "$pdf" --overlay "$tmp/ov.pdf" --to="$page" --from=1 -- "$out" || err "qpdf could not write $out"
+echo "signed page $page -> $out"
+
+[[ $in == *.docx ]] || exit 0
+dout=${out%.pdf}.docx
+# Float the same stamp at the same page coordinates the PDF got, anchored in the anchor's paragraph.
+# Word draws gray+alpha PNGs with edge fringes; truecolor+alpha renders clean.
+magick "$tmp/sig.png" PNG32:"$tmp/sig32.png" || err "could not convert the stamp for Word"
+python3 -I - "$in" "$dout" "$tmp/sig32.png" "$anchor" "$n" "$x" "$y" "$scale" "$w" "$((w * ih / iw))" <<'PY' || err "could not write $dout"
+import html, re, sys, zipfile
+src, dst, png, anchor, n, x, y, s, w, h = sys.argv[1:]
+emu = lambda pt: int(float(pt) * 12700)
+X, Y, CX, CY = emu(int(x) / int(s)), emu(int(y) / int(s)), emu(w), emu(h)
+z = zipfile.ZipFile(src)
+doc = z.read("word/document.xml").decode()
+rels = z.read("word/_rels/document.xml.rels").decode()
+ct = z.read("[Content_Types].xml").decode()
+
+want = anchor.split()
+def has(p):
+    p = re.sub(r"<w:(tab|br)\b[^>]*/>", "<w:t> </w:t>", p)
+    t = html.unescape("".join(re.findall(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>", p))).split()
+    return any(t[i:i + len(want)] == want for i in range(len(t)))
+# shortcut: counts matching paragraphs, not matches, and ignores paragraphs nested in text boxes;
+# placement is page-absolute, so it is still right whenever the paragraph is on the stamped page.
+hits = [m for m in re.finditer(r"<w:p(?:\s[^>]*)?(?<!/)>.*?</w:p>", doc, re.S) if has(m.group())]
+if len(hits) < int(n):
+    sys.exit(f"sign: anchor '{anchor}' (match {n}) not found in the docx text")
+p = hits[int(n) - 1]
+head = re.match(r"<w:p[^>]*>(<w:pPr>.*?</w:pPr>|<w:pPr/>)?", p.group(), re.S).end() + p.start()
+
+rid = next(f"rIdSignature{i}" for i in range(1, 999) if f'"rIdSignature{i}"' not in rels)
+media = next(f"media/signature{i}.png" for i in range(1, 999) if f"word/media/signature{i}.png" not in z.namelist())
+pid = max([int(i) for i in re.findall(r'<wp:docPr\b[^>]*\bid="(\d+)"', doc)] + [0]) + 1
+run = (f'<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+       f' distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251659264" behindDoc="0"'
+       f' locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>'
+       f'<wp:positionH relativeFrom="page"><wp:posOffset>{X}</wp:posOffset></wp:positionH>'
+       f'<wp:positionV relativeFrom="page"><wp:posOffset>{Y}</wp:posOffset></wp:positionV>'
+       f'<wp:extent cx="{CX}" cy="{CY}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
+       f'<wp:docPr id="{pid}" name="Signature"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+       f'<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+       f'<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+       f'<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+       f'<pic:nvPicPr><pic:cNvPr id="{pid}" name="signature.png"/><pic:cNvPicPr><a:picLocks noChangeAspect="1" noChangeArrowheads="1"/></pic:cNvPicPr></pic:nvPicPr>'
+       f'<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+       f' r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+       f'<pic:spPr bwMode="auto"><a:xfrm><a:off x="0" y="0"/><a:ext cx="{CX}" cy="{CY}"/></a:xfrm>'
+       f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+       f'</wp:anchor></w:drawing></w:r>')
+doc = doc[:head] + run + doc[head:]
+rels = rels.replace("</Relationships>", f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/'
+                    f'officeDocument/2006/relationships/image" Target="{media}"/></Relationships>')
+if not re.search(r'Extension="png"', ct, re.I):
+    ct = ct.replace("</Types>", '<Default Extension="png" ContentType="image/png"/></Types>')
+
+new = {"word/document.xml": doc, "word/_rels/document.xml.rels": rels, "[Content_Types].xml": ct}
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as out:
+    for i in z.infolist():
+        out.writestr(i, new.get(i.filename, z.read(i)))
+    out.write(png, "word/" + media)
+PY
+echo "signed docx -> $dout"

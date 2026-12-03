@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# sign-enroll — turn a photo of a handwritten signature into the encrypted stamp `sign` uses.
+#
+#   sign-enroll [--preview] [--force] PHOTO [CROP]
+#
+# CROP is WxH+X+Y in the upright photo's full-resolution pixels (--preview prints that size);
+# omit it when the photo shows only the signature. --preview writes a check image to
+# $XDG_RUNTIME_DIR/signature-preview.png and encrypts nothing. --force replaces an enrolled
+# signature. The stamp is encrypted to your default GPG key and never touches disk in the clear.
+set -uo pipefail
+err() { echo "sign-enroll: $*" >&2; exit 1; }
+usage() { sed -n '2,9p' "$0" | sed 's/^# \?//'; }
+
+preview=0 force=0
+while [[ ${1:-} == -* ]]; do
+    case $1 in
+        --preview) preview=1 ;;
+        --force) force=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; exit 1 ;;
+    esac
+    shift
+done
+(($# >= 1 && $# <= 2)) || { usage >&2; exit 1; }
+photo=$1 crop=${2:-}
+[[ -f $photo ]] || err "no such file: $photo"
+[[ -z $crop || $crop =~ ^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$ ]] || err "CROP must look like WxH+X+Y"
+dir=${XDG_DATA_HOME:-$HOME/.local/share}/signature
+out=$dir/signature.png.gpg
+look=${XDG_RUNTIME_DIR:-/tmp}/signature-preview.png
+
+# clean OUTPUT...: crop, then cap the size so blur and despeckle radii mean the same thing for
+# any photo; divide by a heavy blur so uneven lighting goes white; threshold softly (keeps
+# anti-aliased edges); drop specks with a morphological open; ink becomes alpha.
+clean() {
+    magick "$photo" -auto-orient ${crop:+-crop "$crop" +repage} -resize '1500x1500>' -colorspace gray \
+        \( +clone -blur 0x20 \) -compose DivideSrc -composite -compose Over \
+        -level 45%,80% -negate -morphology Open Disk:2 \
+        -alpha copy -channel RGB -evaluate set 0 +channel \
+        -trim +repage -bordercolor none -border 10 "$@"
+}
+
+if ((preview)); then
+    magick "$photo" -auto-orient -format 'upright photo: %wx%h\n' info: || err "cannot read $photo"
+    (umask 077 && clean -background white -flatten -resize '1000x>' "$look") || err "cleaning failed"
+    echo "preview -> $look"
+    exit 0
+fi
+
+[[ -e $out ]] && ((!force)) && err "$out exists; pass --force to replace it"
+mkdir -p -- "$dir" || err "cannot create $dir"
+chmod 700 -- "$dir" || err "cannot make $dir private"
+# Write beside and rename, so a failed run never clobbers the enrolled stamp.
+trap 'rm -f -- "$out.new"' EXIT
+clean png:- | gpg --batch --yes --encrypt --default-recipient-self -o "$out.new" || err "cleaning or encryption failed"
+mv -- "$out.new" "$out" || err "cannot install $out"
+rm -f -- "$look"
+echo "enrolled -> $out"
