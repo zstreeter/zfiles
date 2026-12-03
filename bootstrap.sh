@@ -259,7 +259,9 @@ for stow_dir in "${STOW_DIRS[@]}"; do
             STOW_PKG_PATHS+=("$stow_dir/$pkg")
             while IFS= read -r source; do
                 CURRENT_STOW_TARGETS["${source#"$pkg_path"}"]=1
-            done < <(find "$pkg_path" \( -type f -o -type l \) -print)
+            # Skip what .stow-local-ignore keeps out of $HOME.
+            done < <(find "$pkg_path" -name __pycache__ -prune \
+                         -o \( -type f -o -type l \) ! -name .stow-local-ignore -print)
         fi
     done
 done

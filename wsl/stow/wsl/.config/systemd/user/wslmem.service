@@ -1,0 +1,12 @@
+[Unit]
+Description=WSL memory sampler -- leaves evidence when the distro freezes
+Documentation=file:%h/.local/bin/wslmem
+
+[Service]
+ExecStart=%h/.local/bin/wslmem _loop 30
+Restart=always
+RestartSec=5
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

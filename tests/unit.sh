@@ -431,6 +431,26 @@ psc --check 2>/dev/null && bad "--check passed with a missing skill"
 echo '{"extra": "x"}' > "$PA/skill-catalog.json"; psc >/dev/null 2>&1
 eq "catalog drops stale exclusions" "$(jq -c '[.skills, .packages[0]]' "$PA/settings.json")" '[["+/keep/me"],{"source":"npm:@x/pkg","skills":["!**/extra"]}]'
 
+# --- wsl stow package: build output never reaches $HOME -----------------------
+SP=$T/stowpkg; mkdir -p "$SP" "$T/stowhome" && cp -r wsl/stow/wsl "$SP/" \
+    && mkdir -p "$SP/wsl/.local/bin/__pycache__" && touch "$SP/wsl/.local/bin/__pycache__/x.pyc"
+out=$(stow -n -v --no-folding --target="$T/stowhome" -d "$SP" wsl 2>&1)
+grep -E '__pycache__|stow-local-ignore' <<<"$out" && bad "wsl stow links build output into \$HOME"
+grep -q 'LINK: .local/lib/texsvg/tex2svg.js' <<<"$out" || bad "wsl stow no longer links tex2svg.js: $out"
+# bun auto-installs only what a require() pins; an unpinned one needs node_modules.
+grep -nE "require\('[^'@.][^'@]*'\)" wsl/stow/wsl/.local/lib/texsvg/tex2svg.js && bad "tex2svg.js has an unpinned require"
+
+# --- wslmem: the sampler leaves a parseable trail and stops cleanly -----------
+WM=$REPO/wsl/stow/wsl/.local/bin/wslmem
+sbx "$WM" start 1 >/dev/null 2>&1 || bad "wslmem start failed"
+sbx "$WM" start 1 >/dev/null 2>&1 && bad "wslmem started a second sampler"
+sleep 1.5
+sbx "$WM" stop >/dev/null 2>&1 || bad "wslmem stop failed"
+ML=$T/home/.local/state/wslmem/mem.csv
+eq "wslmem log header" "$(head -1 "$ML" 2>/dev/null)" 'ts,mem_total_kb,mem_avail_kb,swap_total_kb,swap_free_kb,p1,p1_rss_kb,p2,p2_rss_kb,p3,p3_rss_kb'
+awk -F, 'NR > 1 && NF == 11 && $2 > 0 { n++ } END { exit !n }' "$ML" 2>/dev/null || bad "wslmem wrote no well-formed sample"
+sbx "$WM" report 2>/dev/null | grep -q 'peak used' || bad "wslmem report cannot read its own log"
+
 # --- code-check: findings carry rule IDs, clean input exits 0 ----------------
 if command -v ruff >/dev/null; then
     CC=$T/cc; mkdir -p "$CC" && git -C "$CC" init -q

@@ -1,4 +1,6 @@
-
+# shellcheck shell=bash
+# Sourced by bootstrap.sh; common/setup.sh reads PINENTRY.
+# shellcheck disable=SC2034
 PINENTRY=/usr/bin/pinentry-curses
 
 target_packages() {
@@ -49,12 +51,14 @@ target_packages() {
 }
 
 target_setup() {
-    # publish-confluence renders maths with ~/.local/lib/texsvg/tex2svg.js, which
-    # needs mathjax-full beside it. The dir is stowed, so install in place.
-    if [[ -f "$HOME/.local/lib/texsvg/package.json" ]]; then
-        (cd "$HOME/.local/lib/texsvg" && npm install --no-audit --no-fund) \
-            || warn "mathjax-full install failed; publish-confluence will not render maths"
-    fi
+    # publish-confluence renders maths with bun ~/.local/lib/texsvg/tex2svg.js,
+    # which pins mathjax-full in its require()s. One render fills bun's cache now
+    # rather than on the first publish.
+    # Older setups npm-installed beside it; any node_modules on the path turns
+    # bun's auto-install off, so those go.
+    rm -rf "$REPO_DIR/wsl/stow/wsl/.local/lib/texsvg/node_modules" "$HOME/.local/lib/texsvg/node_modules"
+    bun "$HOME/.local/lib/texsvg/tex2svg.js" x >/dev/null \
+        || warn "tex2svg could not fetch mathjax-full; publish-confluence will not render maths"
 
     info "Enabling herdr-navd..."
     systemctl --user daemon-reload
@@ -64,6 +68,10 @@ target_setup() {
     else
         warn "could not enable herdr-navd — Caps+hjkl will move windows but not panes/splits."
     fi
+
+    # Memory sampler: a freeze destroys the evidence, so keep a trail on disk.
+    systemctl --user enable --now wslmem 2>/dev/null \
+        || warn "could not enable wslmem — no memory trail after the next freeze."
 
     if [[ -f "$REPO_DIR/wsl/windows/install.ps1" ]]; then
         info "Running Windows-side setup..."

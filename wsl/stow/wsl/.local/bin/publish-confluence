@@ -150,7 +150,7 @@ def mcp(tool, args):
 def render_svg(tex, display):
     """LaTeX -> SVG bytes, offline via MathJax 3."""
     env = dict(os.environ, NODE_EXTRA_CA_CERTS=CA)
-    cmd = ["node", TEXSVG, tex] + ([] if display else ["--inline"])
+    cmd = ["bun", TEXSVG, tex] + ([] if display else ["--inline"])
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if p.returncode != 0 or not p.stdout.strip():
         raise SystemExit(f"math render failed for {tex!r}\n{p.stderr[:400]}")

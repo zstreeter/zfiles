@@ -1,9 +1,11 @@
-const { mathjax } = require('mathjax-full/js/mathjax.js');
-const { TeX } = require('mathjax-full/js/input/tex.js');
-const { SVG } = require('mathjax-full/js/output/svg.js');
-const { liteAdaptor } = require('mathjax-full/js/adaptors/liteAdaptor.js');
-const { RegisterHTMLHandler } = require('mathjax-full/js/handlers/html.js');
-const { AllPackages } = require('mathjax-full/js/input/tex/AllPackages.js');
+// Run with bun: the version in each require() is what bun auto-installs into
+// its global cache, so this directory holds no package.json or node_modules.
+const { mathjax } = require('mathjax-full@3.2.2/js/mathjax.js');
+const { TeX } = require('mathjax-full@3.2.2/js/input/tex.js');
+const { SVG } = require('mathjax-full@3.2.2/js/output/svg.js');
+const { liteAdaptor } = require('mathjax-full@3.2.2/js/adaptors/liteAdaptor.js');
+const { RegisterHTMLHandler } = require('mathjax-full@3.2.2/js/handlers/html.js');
+const { AllPackages } = require('mathjax-full@3.2.2/js/input/tex/AllPackages.js');
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);

@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# wslmem - find out which side of WSL ran out of memory, before it freezes.
+#
+# Install:
+#   install -m 755 wslmem ~/.local/bin/wslmem
+#
+# Usage:
+#   wslmem status          one-shot snapshot of the distro's memory
+#   wslmem top [N]         biggest consumers, RSS summed per command (default 10)
+#   wslmem start [SECS]    start background sampler (default every 30s)
+#   wslmem stop            stop the background sampler
+#   wslmem report          read the log + OOM evidence and say what happened
+#   wslmem reclaim         emergency: drop page cache back to Windows
+#
+# The point of 'start' is that a freeze destroys the evidence. Sampling to disk
+# means the next freeze leaves a trail you can actually read afterwards.
+
+set -uo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/wslmem"
+LOG="$STATE_DIR/mem.csv"
+PIDFILE="$STATE_DIR/sampler.pid"
+mkdir -p "$STATE_DIR"
+
+# ---------------------------------------------------------------- helpers
+
+meminfo_kb() { awk -v k="$1:" '$1==k {print $2; exit}' /proc/meminfo; }
+
+gb() { awk -v kb="${1:-0}" 'BEGIN { printf "%.1f", kb/1048576 }'; }
+
+# GB once it matters, MB while it does not -- "0.0 GB" tells you nothing
+# about which of five node processes is the one growing.
+human() {
+    awk -v kb="${1:-0}" 'BEGIN {
+        if (kb >= 1048576) printf "%.1f GB", kb/1048576
+        else               printf "%.0f MB", kb/1024
+    }'
+}
+
+top_procs() {
+    local n="${1:-10}"
+    ps -eo rss=,comm= 2>/dev/null \
+        | awk '{ sum[$2] += $1 } END { for (c in sum) printf "%d\t%s\n", sum[c], c }' \
+        | sort -rn | head -n "$n"
+}
+
+is_wsl() { grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; }
+
+# ----------------------------------------------------------------- status
+
+cmd_status() {
+    local total avail swap_total swap_free used used_pct
+    total=$(meminfo_kb MemTotal)
+    avail=$(meminfo_kb MemAvailable)
+    swap_total=$(meminfo_kb SwapTotal)
+    swap_free=$(meminfo_kb SwapFree)
+    used=$(( total - avail ))
+    used_pct=$(awk -v u="$used" -v t="$total" 'BEGIN { printf "%.0f", (t ? u*100/t : 0) }')
+
+    printf 'Distro memory\n'
+    printf '  total      %6s GB   <- this is the WSL cap, not your laptop RAM\n' "$(gb "$total")"
+    printf '  used       %6s GB   (%s%%)\n' "$(gb "$used")" "$used_pct"
+    printf '  available  %6s GB\n' "$(gb "$avail")"
+    if [ "${swap_total:-0}" -gt 0 ]; then
+        printf '  swap       %6s GB free of %s GB\n' \
+            "$(gb "$swap_free")" "$(gb "$swap_total")"
+    else
+        printf '  swap            none configured\n'
+    fi
+
+    if [ "$used_pct" -ge 90 ]; then
+        printf '\n  PRESSURE: above 90%%. Run "wslmem top" now, while it is still alive.\n'
+    fi
+
+    printf '\nTop consumers\n'
+    top_procs 5 | while IFS=$'\t' read -r rss comm; do
+        printf '  %10s  %s\n' "$(human "$rss")" "$comm"
+    done
+}
+
+# -------------------------------------------------------------------- top
+
+cmd_top() {
+    local n="${1:-10}"
+    printf '%10s  %s\n' 'RSS' 'COMMAND'
+    top_procs "$n" | while IFS=$'\t' read -r rss comm; do
+        printf '%10s  %s\n' "$(human "$rss")" "$comm"
+    done
+}
+
+# ---------------------------------------------------------------- sampler
+
+sample_once() {
+    local total avail swap_total swap_free t1 t2 t3
+    total=$(meminfo_kb MemTotal)
+    avail=$(meminfo_kb MemAvailable)
+    swap_total=$(meminfo_kb SwapTotal)
+    swap_free=$(meminfo_kb SwapFree)
+
+    # three biggest consumers, flattened into the row
+    mapfile -t rows < <(top_procs 3)
+    t1="${rows[0]:-0$'\t'-}"; t2="${rows[1]:-0$'\t'-}"; t3="${rows[2]:-0$'\t'-}"
+
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        "$(date -Iseconds)" "$total" "$avail" "$swap_total" "$swap_free" \
+        "$(cut -f2 <<<"$t1")" "$(cut -f1 <<<"$t1")" \
+        "$(cut -f2 <<<"$t2")" "$(cut -f1 <<<"$t2")" \
+        "$(cut -f2 <<<"$t3")" "$(cut -f1 <<<"$t3")" \
+        >> "$LOG"
+}
+
+sampler_loop() {
+    local interval="$1"
+    if [ ! -s "$LOG" ]; then
+        echo 'ts,mem_total_kb,mem_avail_kb,swap_total_kb,swap_free_kb,p1,p1_rss_kb,p2,p2_rss_kb,p3,p3_rss_kb' > "$LOG"
+    fi
+    while true; do
+        sample_once
+        sleep "$interval"
+    done
+}
+
+# wsl/setup.sh runs the sampler as a systemd user unit; a second one would
+# double every row of the log.
+service_active() { systemctl --user is-active --quiet wslmem 2>/dev/null; }
+
+cmd_start() {
+    local interval="${1:-30}"
+    if service_active; then
+        echo "Already sampling via systemd (systemctl --user status wslmem) -> $LOG"
+        return 0
+    fi
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "Already sampling (pid $(cat "$PIDFILE")). Use 'wslmem stop' first."
+        return 1
+    fi
+    nohup "$0" _loop "$interval" >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "Sampling every ${interval}s -> $LOG  (pid $(cat "$PIDFILE"))"
+    echo "This dies with the distro; 'systemctl --user enable --now wslmem' makes it automatic."
+}
+
+cmd_stop() {
+    if service_active; then
+        echo "Run by systemd: 'systemctl --user stop wslmem' (or 'disable --now' to keep it off)."
+        return 1
+    fi
+    if [ -f "$PIDFILE" ]; then
+        kill "$(cat "$PIDFILE")" 2>/dev/null && echo 'Sampler stopped.'
+        rm -f "$PIDFILE"
+    else
+        echo 'Not running.'
+    fi
+}
+
+# ----------------------------------------------------------------- report
+
+cmd_report() {
+    printf '=== OOM evidence (inside the distro) ===\n'
+    local oom
+    oom=$(dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 15)
+    if [ -z "$oom" ]; then
+        oom=$(sudo -n dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 15)
+    fi
+    if [ -n "$oom" ]; then
+        echo "$oom"
+        echo
+        echo 'VERDICT: the Linux OOM killer fired. Memory ran out INSIDE WSL.'
+        echo 'That means the cap did its job protecting Windows -- the fix is more'
+        echo 'swap, a higher cap, or killing whatever is listed above.'
+    else
+        echo '(none found -- note dmesg may need sudo, and it clears on wsl --shutdown)'
+        echo
+        echo 'No in-distro OOM kills recorded. If the laptop as a whole froze, the'
+        echo 'memory went to the WSL balloon starving Windows instead.'
+    fi
+
+    printf '\n=== Sampled history ===\n'
+    if [ ! -s "$LOG" ]; then
+        echo "No log yet at $LOG -- run 'wslmem start' so the next freeze leaves a trail."
+        return 0
+    fi
+
+    awk -F, '
+    function h(kb) {
+        return (kb >= 1048576) ? sprintf("%.1f GB", kb/1048576) \
+                               : sprintf("%d MB", kb/1024)
+    }
+    NR>1 {
+        used = $2 - $3
+        if (used > peak) { peak = used; peak_ts = $1; p1 = $6; p1r = $7; p2 = $8; p2r = $9 }
+        total = $2
+        n++
+    }
+    END {
+        if (!n) { print "  (log has no samples yet)"; exit }
+        printf "  samples        %d\n", n
+        printf "  cap            %.1f GB\n", total/1048576
+        printf "  peak used      %.1f GB (%.0f%% of cap) at %s\n", \
+            peak/1048576, peak*100/total, peak_ts
+        printf "  at that peak   %s %s, %s %s\n", p1, h(p1r), p2, h(p2r)
+        if (peak*100/total >= 90)
+            printf "\n  The cap was nearly exhausted. Raise it, add swap, or kill %s.\n", p1
+    }' "$LOG"
+}
+
+# ---------------------------------------------------------------- reclaim
+
+cmd_reclaim() {
+    echo 'Dropping page cache (needs sudo)...'
+    sync
+    if sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; then
+        echo 'Done. This is a stopgap -- autoMemoryReclaim=gradual in .wslconfig'
+        echo 'is what makes it unnecessary.'
+        cmd_status
+    fi
+}
+
+# -------------------------------------------------------------------- main
+
+if ! is_wsl; then
+    echo 'Warning: this does not look like WSL. Numbers will still be read from' >&2
+    echo '/proc/meminfo, but the Windows-side reasoning will not apply.' >&2
+fi
+
+case "${1:-status}" in
+    status)  cmd_status ;;
+    top)     cmd_top "${2:-10}" ;;
+    start)   cmd_start "${2:-30}" ;;
+    stop)    cmd_stop ;;
+    report)  cmd_report ;;
+    reclaim) cmd_reclaim ;;
+    _loop)   sampler_loop "${2:-30}" ;;   # internal
+    *)       awk 'NR>1 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print } else exit }' "$0" ;;
+esac
