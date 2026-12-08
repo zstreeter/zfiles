@@ -1,52 +1,134 @@
 #!/usr/bin/env bash
-# skills-sync — pull every third-party skill repo and link its skills into ~/.agents/skills.
+# skills-sync — keep shared skills at the upstream default branch's HEAD.
 #
-#   skills-sync           # fast-forward each repo, link new skills, drop dead links, refresh harness links
+#   skills-sync           # fetch, fast-forward clean checkouts, and refresh links
+#   skills-sync --check   # fetch and verify HEAD; don't change checkouts or links
 #
-# Skills are symlinks into the checkouts, so a pull updates content in place; pi
-# picks changes up on its next session or /reload. Local edits in a checkout are
-# never touched: a repo that cannot fast-forward is left as is with a warning.
+# Add sources in ~/.config/zfiles/skill-repos, one URL|subdir|checkout per line.
+# Checkout is optional (defaults to the cache); ~/ is expanded, shell code is not.
+# SKILLS_SYNC_REPOS points to a replacement source list (useful for isolated tests).
 set -uo pipefail
 
 ROOT="$HOME/.agents/skills"
 CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/agent-skill-repos"
-REPOS=(  # "<url> <subdir holding skill dirs> [checkout dir, default $CACHE/<owner>-<name>]"
-    "https://github.com/mattpocock/skills skills $HOME/skills"
-    "https://github.com/vshvedov/elephant-goldfish codex/skills"  # eg-* are portable SKILL.md skills
-    "https://github.com/google/elephant-goldfish-model skills $HOME/elephant-goldfish-model"
-)
-[[ ${1:-} == -h || ${1:-} == --help ]] && { sed -n '2,7p' "$0" | sed 's/^# \?//'; exit 0; }
+CHECK=false
+case ${1:-} in
+    '') ;;
+    --check) CHECK=true ;;
+    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "skills-sync: unknown argument: $1" >&2; exit 2 ;;
+esac
+(($# <= 1)) || exit 2
 
-mkdir -p "$ROOT"
+# Reuse legacy clones, but prefer the cache where current installs already live.
+matt="$CACHE/mattpocock-skills"
+[[ -e $matt/.git || ! -e $HOME/skills/.git ]] || matt="$HOME/skills"
+goldfish="$CACHE/google-elephant-goldfish-model"
+[[ -e $goldfish/.git || ! -e $HOME/elephant-goldfish-model/.git ]] || goldfish="$HOME/elephant-goldfish-model"
+REPOS=(
+    "https://github.com/mattpocock/skills|skills|$matt"
+    "https://github.com/vshvedov/elephant-goldfish|codex/skills"
+    "https://github.com/google/elephant-goldfish-model|skills|$goldfish"
+    "https://github.com/DietrichGebert/ponytail|skills"
+)
+config="${SKILLS_SYNC_REPOS:-${XDG_CONFIG_HOME:-$HOME/.config}/zfiles/skill-repos}"
+if [[ -n ${SKILLS_SYNC_REPOS:-} ]]; then
+    [[ -f $config ]] || { echo "skills-sync: missing source list: $config" >&2; exit 1; }
+    REPOS=()
+fi
+if [[ -f $config ]]; then
+    while IFS= read -r entry || [[ -n $entry ]]; do
+        [[ $entry =~ ^[[:space:]]*(#|$) ]] || REPOS+=("$entry")
+    done < "$config"
+fi
+
+failed=0
+bad() { echo "skills-sync: $*" >&2; failed=1; }
+# Accept the HTTPS and SSH spellings of the same GitHub repository.
+repo_id() { local value=${1%.git}; value=${value#https://github.com/}; value=${value#git@github.com:}; printf '%s' "$value"; }
 managed=()
 for entry in "${REPOS[@]}"; do
-    read -r url sub dir <<<"$entry"
-    dir=${dir:-$CACHE/$(basename "$(dirname "$url")")-$(basename "$url")}
-    managed+=("$dir")
-    if [[ -d $dir/.git ]]; then
-        before=$(git -C "$dir" rev-parse HEAD)
-        git -C "$dir" pull -q --ff-only || echo "skills-sync: $dir: pull failed, keeping current checkout" >&2
-        [[ $before != $(git -C "$dir" rev-parse HEAD) ]] && echo "updated $dir: $(git -C "$dir" log --oneline "$before..HEAD" | wc -l) commit(s)"
-    else
-        git clone -q "$url" "$dir" || { echo "skills-sync: clone $url failed" >&2; continue; }
-        echo "cloned $url -> $dir"
+    IFS='|' read -r url sub dir <<<"$entry"
+    dir=${dir:-$CACHE/$(basename "$(dirname "$url")")-$(basename "${url%.git}")}
+    dir=${dir/#\~\//$HOME/}
+    if [[ -z $url || -z $sub || $sub == /* || /$sub/ == */../* || $dir != /* ]]; then
+        bad "invalid source (want URL|relative-subdir|absolute-or-~/checkout): $entry"; continue
     fi
-    while IFS= read -r md; do
-        src=$(dirname "$md"); link="$ROOT/$(basename "$src")"
-        if [[ -e $link && ! -L $link ]]; then  # hand-copied install: keep it, out of the way
-            bak="$ROOT.bak-$(date +%F)"; mkdir -p "$bak"; mv "$link" "$bak/" && echo "moved old copy of $(basename "$src") to $bak"
-        elif [[ -L $link && -e $link ]]; then
-            target=$(readlink "$link"); ours=false
-            for d in "${managed[@]}" "$CACHE"; do [[ $target == "$d"/* ]] && ours=true; done
-            $ours || { echo "skills-sync: $link links elsewhere ($target), leaving it" >&2; continue; }
+    dir=$(realpath -ms "$dir")
+    if [[ ! -e $dir/.git ]]; then
+        if $CHECK; then bad "$dir: missing checkout"; continue; fi
+        mkdir -p "$(dirname "$dir")" || { bad "$dir: cannot create parent"; continue; }
+        git clone -q -- "$url" "$dir" || { bad "clone $url failed"; continue; }
+    fi
+    origin=$(git -C "$dir" remote get-url origin) || { bad "$dir: no origin"; continue; }
+    if [[ $(repo_id "$origin") != "$(repo_id "$url")" ]]; then
+        bad "$dir: origin does not match $url"; continue
+    fi
+    # Query the server, not a stale origin/HEAD or the current feature branch's upstream.
+    remote=$(git -C "$dir" ls-remote --symref origin HEAD) || { bad "$dir: cannot query upstream HEAD"; continue; }
+    branch=$(awk '$1 == "ref:" {sub("refs/heads/", "", $2); print $2}' <<<"$remote")
+    [[ -n $branch ]] || { bad "$dir: upstream HEAD has no default branch"; continue; }
+    git -C "$dir" fetch -q origin "$branch" || { bad "$dir: fetch failed"; continue; }
+    head=$(git -C "$dir" rev-parse HEAD) || { bad "$dir: cannot read HEAD"; continue; }
+    upstream=$(git -C "$dir" rev-parse FETCH_HEAD) || { bad "$dir: cannot read fetched HEAD"; continue; }
+    current=$(git -C "$dir" symbolic-ref --short -q HEAD) || current=detached
+    dirty=$(git -C "$dir" status --porcelain) || { bad "$dir: cannot inspect worktree"; continue; }
+    if [[ -n $dirty || $current != "$branch" ]]; then
+        bad "$dir: dirty, detached, or on $current instead of $branch; left untouched"; continue
+    fi
+    if [[ $head != "$upstream" ]]; then
+        if $CHECK; then
+            bad "$dir: not at origin/$branch HEAD (${head:0:12} != ${upstream:0:12})"; continue
         fi
-        [[ $(readlink "$link" 2>/dev/null) == "$src" ]] || { ln -sfn "$src" "$link"; echo "linked $(basename "$src")"; }
-    done < <(find "$dir/$sub" -name SKILL.md -not -path '*/.git/*')
+        if ! git -C "$dir" merge-base --is-ancestor "$head" "$upstream"; then
+            bad "$dir: local commits ahead of or diverged from origin/$branch; left untouched"; continue
+        fi
+        git -C "$dir" merge -q --ff-only "$upstream" || { bad "$dir: fast-forward failed"; continue; }
+    fi
+    [[ -d $dir/$sub ]] || { bad "$dir: missing skill directory $sub"; continue; }
+    echo "HEAD ${upstream:0:12} origin/$branch $dir"
+    $CHECK && continue
+    managed+=("$dir")
+    mkdir -p "$ROOT" || { bad "cannot create $ROOT"; continue; }
+    # Normalize '.' before naming root skills; validate names before changing any links.
+    declare -A sources=() duplicates=()
+    while IFS= read -r -d '' md; do
+        src=$(dirname "$md"); name=$(basename "$src")
+        [[ -z ${sources[$name]:-} ]] || duplicates[$name]=1
+        sources[$name]=$src
+    done < <(find -H "$(realpath -ms "$dir/$sub")" -name SKILL.md -not -path '*/.git/*' -print0)
+    for name in "${!sources[@]}"; do
+        if [[ -n ${duplicates[$name]:-} ]]; then
+            bad "$dir: duplicate skill name $name; existing link left untouched"; continue
+        fi
+        src=${sources[$name]}; link="$ROOT/$name"
+        if [[ -e $link || -L $link ]]; then
+            target=$(readlink "$link" 2>/dev/null) || target=
+            [[ -L $link && $target == "$src" ]] && continue
+            # A moved skill may leave supporting files behind, but no active SKILL.md.
+            if [[ ! -L $link || -e $link/SKILL.md || ( $target != "$dir" && $target != "$dir/"* ) ]]; then
+                bad "$link: local copy or another source owns this name; left untouched"; continue
+            fi
+        fi
+        ln -sfn "$src" "$link" || bad "cannot link $link"
+    done
 done
 
-# skills removed or moved upstream leave dangling links behind
-find "$ROOT" -maxdepth 1 -xtype l -print -delete | sed 's/^/removed dead link /'
-
-command -v agent-skills &>/dev/null && agent-skills >/dev/null
-# pi hides the skills its settings exclude; keep the catalog that still reaches them current
-command -v pi-skill-catalog &>/dev/null && pi-skill-catalog >/dev/null
+if ! $CHECK; then
+    # Only prune retired skills in successfully synced sources.
+    shopt -s nullglob
+    for link in "$ROOT"/*; do
+        [[ -L $link && ! -e $link/SKILL.md ]] || continue
+        target=$(readlink "$link")
+        for dir in "${managed[@]}"; do
+            if [[ $target == "$dir" || $target == "$dir/"* ]]; then rm "$link" || bad "cannot remove $link"; break; fi
+        done
+    done
+    # Resolve siblings even when invoked directly from a fresh checkout before stow.
+    bin=$(dirname "$(readlink -f "$0")")
+    "$bin/agent-skills" || bad "agent-skills failed"
+    if command -v pi-skill-catalog &>/dev/null; then
+        pi-skill-catalog >/dev/null || bad "pi-skill-catalog failed"
+    fi
+fi
+exit "$failed"

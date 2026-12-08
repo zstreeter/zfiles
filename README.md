@@ -120,14 +120,56 @@ packages on every target:
 | `reverify` | skill + `reverify-setup`, an install-on-demand binary-analysis CLI |
 
 Those last eight each carry a `SKILL.md` under `~/.agents/skills/`, which is the
-root pi reads natively; `agent-skills` symlinks the same tree into
-`~/.claude/skills` and `~/.codex/skills` so all four harnesses see one copy. A
+root Pi and OpenCode read natively; `agent-skills` symlinks the same tree into
+`~/.claude/skills`, `~/.codex/skills`, and `~/.gemini/config/skills` for
+Antigravity. Existing local overrides are preserved and shown by
+`agent-skills --list`. Antigravity's global path follows the
+[upstream skill discovery docs](https://antigravity.google/docs/skills#cli-skill-locations). A
 skill lives with the program it describes rather than in one central pile, so
 removing a package removes its guidance with it.
 
-Third-party skill repos (`~/skills`, elephant-goldfish, ...) are listed in
-`skills-sync`; run it to fast-forward them, link new skills, and drop links to
-removed ones. Edits in a checkout show up in pi on the next session or `/reload`.
+Bootstrap installs Antigravity CLI through `mise use -g antigravity-cli@latest`
+when `agy` is missing, on personal machines (not the remote target). Existing
+installs are kept; `mise upgrade antigravity-cli` updates a mise-managed binary.
+Launch `agy` once to sign in.
+
+`skills-sync` keeps Matt Pocock's skills, both Elephant Goldfish sources, and
+PonyTail in `${XDG_DATA_HOME:-~/.local/share}/agent-skill-repos`. It reuses legacy
+`~/skills` and `~/elephant-goldfish-model` clones when no cached clone exists.
+Bootstrap runs it; run it again whenever you want upstream changes:
+
+```bash
+skills-sync          # fetch, fast-forward, link new skills, prune removed ones
+skills-sync --check  # fetch and compare each checkout with upstream default HEAD
+agent-skills --list  # show shared links and local overrides across all five harnesses
+```
+
+`--check` updates Git fetch metadata, but does not change checkout files or
+skill links. Both modes exit nonzero on failures. Dirty checkouts, detached
+HEADs, other branches, and local commits are reported and preserved; nothing
+is reset or rebased. A successful sync reaches the fetched default-branch HEAD.
+Local skill copies and conflicting names are preserved and reported, so they
+cannot silently masquerade as updated copies.
+
+Add other favorite repositories to `${XDG_CONFIG_HOME:-~/.config}/zfiles/skill-repos`:
+
+```text
+# URL|directory containing skills|optional checkout (absolute or ~/path)
+https://github.com/owner/favorite-skills|skills
+https://github.com/owner/another-skill|.|~/src/another-skill
+```
+
+Nested skill directories are discovered recursively. Paths may contain spaces;
+only a leading `~/` is expanded, never shell expressions. `SKILLS_SYNC_REPOS`
+can select a replacement source file. Skills remain symlinked to complete Git
+checkouts so their sibling resources remain available. This updates shared
+skill files; harness-specific plugins, hooks, and npm packages keep their own
+update lifecycle. In particular, PonyTail's existing Claude/Pi/OpenCode plugin
+installs remain independent of these shared skills.
+
+Start a new session after updating; Pi also supports `/reload`, and Antigravity
+supports `/skills reload`. Local overrides shown in the visibility report may
+still take precedence over shared skills.
 
 Pi lists every skill in every request, so rarely used ones are hidden: each
 entry in `common/stow/pi/.config/pi/agent/skill-catalog.json` is excluded in

@@ -1,58 +1,67 @@
 #!/usr/bin/env bash
 # agent-skills — make one set of skills visible to every AI harness.
 #
-#   agent-skills          # link ~/.agents/skills/* into each harness
-#   agent-skills --list   # what exists and who can see it
+#   agent-skills          # link ~/.agents/skills/* into installed harnesses
+#   agent-skills --list   # shared, local override, or missing for each harness
 set -uo pipefail
 
 ROOT="$HOME/.agents/skills"
-CLAUDE="$HOME/.claude/skills"
-CODEX="$HOME/.codex/skills"
-
+TARGETS=("$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills")
+COMMANDS=(claude codex agy)
 LIST=false
-[[ ${1:-} == --list ]] && LIST=true
-[[ ${1:-} == -h || ${1:-} == --help ]] && { sed -n '2,5p' "$0" | sed 's/^# \?//'; exit 0; }
+case ${1:-} in
+    '') ;;
+    --list) LIST=true ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "agent-skills: unknown argument: $1" >&2; exit 2 ;;
+esac
 
 [[ -d $ROOT ]] || { echo "agent-skills: no $ROOT — nothing to link"; exit 0; }
-
 shopt -s nullglob
-skills=("$ROOT"/*/)
-((${#skills[@]})) || { echo "agent-skills: $ROOT is empty"; exit 0; }
+skills=("$ROOT"/*/SKILL.md)
 
 if $LIST; then
-    printf '%-24s %-8s %-8s %s\n' SKILL claude codex pi
-    for dir in "${skills[@]}"; do
-        name=$(basename "$dir")
-        c=no; x=no
-        [[ -e "$CLAUDE/$name" ]] && c=yes
-        [[ -e "$CODEX/$name" ]] && x=yes
-        printf '%-24s %-8s %-8s %s\n' "$name" "$c" "$x" native
+    printf '%-32s %-9s %-9s %-12s %-9s %s\n' SKILL claude codex antigravity pi opencode
+    for md in "${skills[@]}"; do
+        dir=$(dirname "$md"); name=$(basename "$dir")
+        printf '%-32s' "$name"
+        for target in "${TARGETS[@]}"; do
+            state=missing
+            if [[ -f $target/$name/SKILL.md ]]; then
+                state=local
+                [[ $(readlink -f "$target/$name") == "$(readlink -f "$dir")" ]] && state=shared
+            fi
+            printf ' %-12s' "$state"
+        done
+        printf ' native    native\n'
     done
     exit 0
 fi
 
-linked=0 skipped=0
-for target in "$CLAUDE" "$CODEX"; do
-    parent=$(dirname "$target")
-    [[ -d $parent ]] || continue
-    mkdir -p "$target"
-
-    for dir in "${skills[@]}"; do
-        name=$(basename "$dir")
-        link="$target/$name"
-        src="${dir%/}"
-
-        if [[ -L $link ]]; then
-            ln -sfn "$src" "$link"
-            ((linked++))
-        elif [[ -e $link ]]; then
-            echo "agent-skills: $link is a real directory, leaving it alone" >&2
+linked=0 skipped=0 failed=0
+for i in "${!TARGETS[@]}"; do
+    target=${TARGETS[$i]}
+    [[ -d $(dirname "$target") ]] || command -v "${COMMANDS[$i]}" &>/dev/null || continue
+    mkdir -p "$target" || { failed=1; continue; }
+    for md in "${skills[@]}"; do
+        src=$(dirname "$md"); name=$(basename "$src"); link="$target/$name"
+        if [[ -L $link && $(readlink -f "$link") == "$(readlink -f "$src")" ]]; then
+            continue
+        elif [[ -e $link || -L $link ]]; then
+            echo "agent-skills: $link is a local override, leaving it alone" >&2
             ((skipped++))
         else
-            ln -sfn "$src" "$link"
-            ((linked++))
+            ln -s "$src" "$link" && ((linked+=1)) || failed=1
         fi
+    done
+    for link in "$target"/*; do
+        [[ -L $link && ! -e $link ]] || continue
+        src=$(readlink "$link")
+        # A broken shared link can belong to a checkout with unfinished edits.
+        [[ $src == "$ROOT/"* && ! -e $src && ! -L $src ]] || continue
+        rm "$link" || failed=1
     done
 done
 
-echo "agent-skills: linked $linked, skipped $skipped (pi reads $ROOT directly)"
+echo "agent-skills: linked $linked, skipped $skipped (pi and opencode read $ROOT directly)"
+exit "$failed"

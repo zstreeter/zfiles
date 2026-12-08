@@ -202,6 +202,13 @@ fi
 
 if $OWNS_HOME; then
 
+info "Checking Antigravity CLI..."
+if command -v agy &>/dev/null; then
+    info "Antigravity CLI is already installed."
+else
+    install_mise_stack antigravity-cli@latest
+fi
+
 info "Checking pi coding agent..."
 if command -v pi &>/dev/null; then
     info "pi is already installed ($(pi --version 2>/dev/null || echo unknown))."

@@ -140,6 +140,9 @@ lchk "'t' depends on axioms: [propext,
 lchk "no axioms printed" && bad "lean check passed a file without #print axioms"
 # mcp: every installed harness gets lean-lsp once; a re-run adds nothing; none installed is an error.
 H=$T/harness; mkdir -p "$H"
+for tool in bash basename grep touch; do
+    ln -s "$(command -v "$tool")" "$H/$tool"
+done
 for h in pi claude codex; do
     cat > "$H/$h" <<'FAKE'
 #!/bin/sh
@@ -153,7 +156,7 @@ FAKE
     chmod +x "$H/$h"
 done
 printf '#!/bin/sh\n' > "$H/uvx"; chmod +x "$H/uvx"
-lmcp() { env -i HOME="$T/home" H="$H" PATH="$H:/usr/bin:/bin" "$LS" mcp >/dev/null 2>&1; }
+lmcp() { env -i HOME="$T/home" H="$H" PATH="$H" "$LS" mcp >/dev/null 2>&1; }
 lmcp || bad "lean-sandbox mcp failed"
 eq "mcp registers with each harness" "$(grep -c ' mcp add ' "$H/log")" 3
 grep -q '^claude mcp add --scope user lean-lsp -- uvx lean-lsp-mcp$' "$H/log" || bad "claude not registered at user scope"
@@ -486,6 +489,8 @@ if command -v magick qpdf pdftotext ps2pdf gpg >/dev/null; then
     [[ -z $(find "$S" -name '*.png') ]] || bad "sign/sign-enroll left a plaintext PNG"
     SB gpgconf --kill all  # the throwaway keyring's agent would otherwise outlive the test
 fi
+
+bash tests/skills.sh || bad "skills integration tests failed"
 
 ((fails)) && { echo "unit: $fails failed" >&2; exit 1; }
 echo "unit: ok"
