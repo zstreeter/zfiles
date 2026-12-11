@@ -43,11 +43,91 @@ attachment: `rex attach` was removed, as recorded in the
 the existing desktop workflow until the desktop gates below pass. Running Rex
 CLI commands in Ghostty manages sessions; it does not display their terminals.
 
-## Install on another personal Linux host
+## Reproducible setup by target
+
+Bootstrap uses [common/rex-setup.sh](../common/rex-setup.sh) after installing
+agent tools and before linking their skills. The existing common Stow pass
+supplies the Rex configuration and scrollback helper.
+
+| zfiles target | Rex setup | Server lifetime |
+| --- | --- | --- |
+| Omarchy / plain Linux | Enabled by default | Personal systemd socket with lingering; SSH starts it on demand without systemd |
+| WSL | Enabled inside the Linux distribution | Same setup, while the WSL instance is running |
+| Remote Linux | Explicit `ZFILES_REX=1` opt-in | Same personal server; enable only where persistent user services are permitted |
+| Native Windows | Separate manual setup below | Windows service or sign-in startup |
+| iPhone | Install the Rex client manually | Connects to a host; does not run its server |
+
+Run `./bootstrap.sh --plan` to inspect `SETUP_REX` and selected Stow packages
+without changing anything. `ZFILES_REX=0 ./bootstrap.sh` skips binary, service
+and skill setup; it does not uninstall an existing server or remove the common
+configuration. `ZFILES_SKIP_PKG=1` skips installing a missing Rex binary and
+prints a notice, but still configures an existing installation.
+
+For a remote checkout, use `ZFILES_REX=1 ./bootstrap.sh --remote`, or prefix the
+remote installer with that environment setting:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zstreeter/zfiles/main/remote/install.sh | ZFILES_REX=1 sh
+```
+
+Use `ZFILES_REX=1 zfiles-update` on subsequent remote updates, or export the
+setting in that host's private shell environment. Older sparse checkouts gain
+the Rex package when enabled. Opting out later leaves the installed server
+running; it only stops bootstrap from managing it. Already-stowed Rex
+configuration and helpers continue receiving normal dotfile updates.
+
+The helper installs a missing binary from the official stable `--user` installer.
+Existing installations are checked and retained, including their release channel.
+On systemd hosts it checks the socket and lingering, invoking Rex's own service
+installer when needed. Unavailable user managers, failed downloads/installations,
+and agent-setting conflicts fail setup visibly. It never uses `--force` for skills.
+Without systemd it skips service registration and reports on-demand startup.
+
+This follows the [official Linux installation instructions](https://www.superlogical.com/rex/docs/linux/installation).
+Bootstrap does not upgrade an existing binary, restart its running server, enroll
+devices in Tailscale, or change SSH authentication. Enroll each host separately
+using the [Tailscale instructions](../README.md#personal-devices-over-tailscale).
+
+### WSL availability
+
+Enable systemd in the distribution if you want the systemd setup; otherwise Rex
+uses on-demand startup. Microsoft documents that systemd services
+[do not keep a WSL instance alive](https://learn.microsoft.com/windows/wsl/systemd).
+Lingering therefore does not make a stopped distribution reachable. Before relying
+on unattended phone access, verify SSH reaches the distribution running Rex, and
+test reconnecting after closing Windows terminals and after a Windows reboot.
+Connecting to the Windows SSH service targets Windows, not automatically WSL.
+Bootstrap does not add a Windows task to keep WSL running.
+
+### Native Windows (separate from WSL)
+
+There is no native Windows bootstrap target. To run a Windows Rex server, follow
+the [official Windows installer](https://www.superlogical.com/rex/docs/windows/installation):
+add the source in an administrator terminal, then install the stable MSI:
+
+```powershell
+winget source add --name rex --arg https://pkgs.superlogical.com/rex/winget --type Microsoft.Rest --explicit
+winget install Superlogical.RexServer --source rex --installer-type msi
+```
+
+Open a new terminal after installation. Choose one startup method:
+
+- `rex server install --user`: starts at sign-in and ends at sign-out.
+- `rex server install`: boot service, requiring administrator rights and an
+  interactive Windows-account password prompt. Keep credentials out of scripts.
+
+Run `rex skill setup` for Windows-native agents. Configure OpenSSH and the phone's
+public key as described in [Running on Windows](https://www.superlogical.com/rex/docs/windows/running),
+then connect to that Windows host over Tailscale. These are separate sessions from
+the WSL server. The Linux Stow helpers and Neovim process-discovery backend are not
+installed or validated for native Windows.
+
+### Manual Linux installation and upgrades
 
 First enroll the host in Tailscale using the
 [device setup instructions](../README.md#personal-devices-over-tailscale).
-Then run the official installer as the account that will own the sessions:
+For installation without bootstrap, run the official installer as the account
+that will own the sessions:
 
 ```sh
 curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user --channel stable
@@ -63,9 +143,8 @@ and enables lingering. If setup stopped after installing the binary, finish
 with `rex server install`. Check that the socket is enabled and `Linger=yes`.
 See [Installing on Linux](https://www.superlogical.com/rex/docs/linux/installation).
 
-This is an explicit setup step; ordinary zfiles bootstrap does not enroll a
-device, install Rex, or change SSH access. Repeat the installer to update the
-per-user binary. Before restarting a running server, save work and review
+Repeat the installer explicitly to update a per-user binary. Before restarting
+a running server, save work and review
 [Rex upgrade behavior](https://www.superlogical.com/rex/docs/linux/upgrading).
 Do not treat layout restoration as a guarantee that every process resumes.
 
@@ -124,7 +203,8 @@ settings backup is local under `$XDG_STATE_HOME/zfiles/rex-agent-backup-*`
 (default `$HOME/.local/state/zfiles/`). OpenCode and Pi received the skill;
 Rex's installer reports no command-hook support for those agents.
 
-For another enrolled host, inspect and install with:
+Bootstrap runs `rex skill setup` automatically when Rex setup is enabled. For
+manual setup, or after adding an agent between bootstrap runs:
 
 ```sh
 rex skill setup --dry-run
@@ -137,7 +217,8 @@ rex skill status
 skill to configured Codex and Antigravity skill directories. Rex's installer
 requires a separate hook approval through `/hooks` in Codex. Start a new agent
 session inside a Rex terminal after installation/approval to use its context.
-Automatic session renaming is off. The installer is safe to run again; keep
+Automatic session renaming is off on the current host; bootstrap preserves an
+existing choice. The installer is safe to run again; keep
 generated hooks and machine-local settings outside tracked dotfiles and
 inspect symlink destinations before installation.
 

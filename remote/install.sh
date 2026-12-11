@@ -11,6 +11,10 @@ warn() { printf '\033[1;33m!!!\033[0m %s\n' "$1"; }
 die()  { printf '\033[1;31mERR\033[0m %s\n' "$1" >&2; exit 1; }
 
 command -v git >/dev/null 2>&1 || die "git is required but not installed."
+case ${ZFILES_REX:-} in
+    ''|0|1) ;;
+    *) die "ZFILES_REX must be 1 (enable) or 0 (skip)" ;;
+esac
 
 git_supports_sparse() {
     v=$(git --version | awk '{print $3}')
@@ -25,7 +29,9 @@ git_supports_sparse() {
 sparse_sync() {
     pkgs=$(grep -v '^#' "$REPO_DIR/remote/stow.txt" | grep -v '^$') || true
     [ -n "$pkgs" ] || die "could not read the package list from remote/stow.txt"
-    dirs="remote common/nvim"
+    # Keep the optional package available for later ZFILES_REX=1 zfiles-update.
+    # Bootstrap still stows/configures it only when explicitly enabled.
+    dirs="remote common/nvim common/stow/rex"
     for p in $pkgs; do dirs="$dirs common/stow/$p"; done
     # shellcheck disable=SC2086  # word splitting is the point here
     git -C "$REPO_DIR" sparse-checkout set $dirs

@@ -399,6 +399,9 @@ for t in omarchy wsl linux remote; do
     grep -qx "STATIC_THEME=$want" <<<"$p" || bad "plan $t: STATIC_THEME should be $want"
     if [[ $t == remote ]]; then want=false; else want=true; fi
     grep -qx "OWNS_HOME=$want" <<<"$p" || bad "plan $t: OWNS_HOME should be $want"
+    grep -qx "SETUP_REX=$want" <<<"$p" || bad "plan $t: SETUP_REX should be $want"
+    grep -qx "SETUP_REX=false" <<<"$(plan env ZFILES_TARGET=$t ZFILES_REX=0)" || bad "plan $t: Rex opt-out"
+    grep -qx "SETUP_REX=true" <<<"$(plan env ZFILES_TARGET=$t ZFILES_REX=1)" || bad "plan $t: Rex opt-in"
 done
 eq "remote stows exactly remote/stow.txt" \
     "$(plan env ZFILES_TARGET=remote | sed -n 's/^STOW=//p' | sort | tr '\n' ' ')" \
@@ -408,6 +411,15 @@ while read -r pkg; do
 done < <(grep -v '^#' remote/stow.txt | grep -v '^$')
 grep -qx STOW=wsl <<<"$(plan env ZFILES_TARGET=wsl)" || bad "plan wsl does not stow wsl/stow"
 plan env ZFILES_TARGET=bogus >/dev/null && bad "plan accepted an unknown target"
+plan env ZFILES_REX=bogus >/dev/null && bad "plan accepted invalid ZFILES_REX"
+grep -qx STOW=rex <<<"$(plan env ZFILES_TARGET=remote ZFILES_REX=1)" || bad "remote Rex opt-in does not stow Rex"
+mkdir -p "$T/planhome"
+stow --no-folding --dir="$REPO/common/stow" --target="$T/planhome" rex || bad "Rex opt-out fixture stow failed"
+for setting in '' 0; do
+    p=$(plan env ZFILES_TARGET=remote ZFILES_REX="$setting")
+    grep -qx SETUP_REX=false <<<"$p" || bad "remote Rex opt-out still configures server"
+    grep -qx STOW=rex <<<"$p" || bad "remote Rex opt-out retires installed config/helpers"
+done
 mkdir -p "$T/planhome/.local/state/zfiles" && touch "$T/planhome/.local/state/zfiles/remote"
 grep -qx TARGET=remote <<<"$(plan)" || bad "remote marker not honoured"
 rm -rf "$T/planhome"; plan >/dev/null; [[ -e $T/planhome ]] && bad "bootstrap --plan wrote to \$HOME"
@@ -491,6 +503,7 @@ if command -v magick qpdf pdftotext ps2pdf gpg >/dev/null; then
 fi
 
 bash tests/rex.sh || bad "Rex tests failed"
+bash tests/rex-setup.sh || bad "Rex setup tests failed"
 
 bash tests/skills.sh || bad "skills integration tests failed"
 

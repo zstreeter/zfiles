@@ -55,6 +55,8 @@ install_herdr() {
 #   OWNS_HOME     true = a machine of mine: may chsh, rewrite ~/.zshenv, move
 #                 dirs around $HOME, configure gpg, install pi and agents.
 #                 false = someone else's server: only add to $HOME, never sudo
+#   SETUP_REX     install/configure the personal Rex server and agent skill;
+#                 defaults to OWNS_HOME, overridden by ZFILES_REX=1 or 0
 #   target_packages / target_setup  run before stow / after common/setup.sh
 export PINENTRY=/usr/bin/pinentry-gtk
 STOW_ONLY=()
@@ -65,6 +67,24 @@ target_setup() { :; }
 # shellcheck source=/dev/null
 source "$TARGET/setup.sh"
 
+case ${ZFILES_REX:-} in
+    '') SETUP_REX=$OWNS_HOME ;;
+    1) SETUP_REX=true ;;
+    0) SETUP_REX=false ;;
+    *) error "ZFILES_REX must be 1 (enable) or 0 (skip)" ;;
+esac
+STOW_REX=$SETUP_REX
+# Opt-out stops server management, not updates to an already stowed package.
+# Keep its helpers available to sessions that are still running.
+for rex_target in .config/rex/init.lua .local/bin/rex-scrollback; do
+    if [[ -L "$HOME/$rex_target" && $(readlink -m "$HOME/$rex_target") == "$REPO_DIR/common/stow/rex/"* ]]; then
+        STOW_REX=true
+    fi
+done
+if $STOW_REX && ((${#STOW_ONLY[@]})); then
+    STOW_ONLY+=(rex)
+fi
+
 stow_selected() {
     ((${#STOW_ONLY[@]} == 0)) && return 0
     [[ " ${STOW_ONLY[*]} " == *" $1 "* ]]
@@ -73,6 +93,7 @@ stow_selected() {
 if $PLAN; then
     echo "TARGET=$TARGET"
     echo "OWNS_HOME=$OWNS_HOME"
+    echo "SETUP_REX=$SETUP_REX"
     echo "STATIC_THEME=$STATIC_THEME"
     echo "PINENTRY=$PINENTRY"
     for pkg_path in common/stow/*/ "$TARGET"/stow/*/; do
@@ -84,6 +105,14 @@ if $PLAN; then
 fi
 
 info "Target: $TARGET"
+
+if $STOW_REX && [[ ! -d common/stow/rex ]]; then
+    # Older remote sparse checkouts predate the optional Rex package.
+    if [[ $(git config --bool core.sparseCheckout) == true ]]; then
+        git sparse-checkout add common/stow/rex
+    fi
+    [[ -d common/stow/rex ]] || error "Rex package missing; update this checkout before enabling Rex."
+fi
 
 # zfiles_target can't sniff a remote box; remember it for later shells and runs.
 REMOTE_MARKER="${XDG_STATE_HOME:-$HOME/.local/state}/zfiles/remote"

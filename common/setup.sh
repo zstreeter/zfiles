@@ -441,6 +441,13 @@ fi
 # Third-party skill repos (list lives in skills-sync): pull, link into ~/.agents/skills, prune dead links.
 "$REPO_DIR/common/stow/scripts/.local/bin/skills-sync" || warn "skills-sync failed; run it by hand to see why"
 
+if $SETUP_REX; then
+    info "Setting up the personal Rex server and agent integration..."
+    rex_setup_args=()
+    [[ -z ${ZFILES_SKIP_PKG:-} ]] || rex_setup_args+=(--skip-install)
+    bash "$REPO_DIR/common/rex-setup.sh" "${rex_setup_args[@]}" || error "Rex setup did not finish."
+fi
+
 if command -v agent-skills &>/dev/null; then
     info "Linking agent skills..."
     agent-skills || warn "agent-skills failed; run it by hand to see why"

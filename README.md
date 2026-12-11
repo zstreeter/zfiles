@@ -222,7 +222,10 @@ the multiplexer and development processes keep running. Enroll each device once;
 normal zfiles updates do not enroll devices or change network access.
 
 **Rex is the migration target.** Its Linux server can serve the Rex iPhone app
-now; the official Linux desktop client is still unavailable. See
+now. Bootstrap installs/configures it on personal Linux and WSL targets; remote
+Linux hosts require `ZFILES_REX=1`. `ZFILES_REX=0` skips that setup. Native Windows
+uses a separate manual installation. Tailscale enrollment remains per-device.
+The official Linux desktop client is still unavailable. See
 [Rex setup and migration TODOs](docs/rex-migration.md) for the tested setup,
 phone connection steps, and the feature checks required before removing Herdr
 and the existing desktop terminals. Existing Herdr sessions use the Rootshell
