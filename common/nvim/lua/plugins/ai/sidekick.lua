@@ -15,8 +15,7 @@ return {
 	},
 	config = function(_, opts)
 		require("sidekick").setup(opts)
-		-- Swaps the backend to herdr when nvim is running inside one. Outside
-		-- herdr this is a no-op and sidekick keeps its tmux/zellij default.
+		-- Use the external backend for this terminal; preserve tmux/Zellij defaults.
 		require("config.herdr").setup()
 	end,
 	keys = {
@@ -39,7 +38,7 @@ return {
 		{
 			"<leader>ai",
 			function()
-				require("sidekick.cli").toggle({ name = "pi", focus = true })
+				require("config.herdr").focus_tool("pi")
 			end,
 			mode = "n",
 			desc = "AI: Toggle pi (interactive)",

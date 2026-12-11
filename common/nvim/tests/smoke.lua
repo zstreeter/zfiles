@@ -108,6 +108,28 @@ check("clipboard: Herdr sessions use the remote clipboard provider", function()
 	vim.g.clipboard = clipboard
 end)
 
+check("clipboard: Rex without SSH or Herdr still forwards copies", function()
+	local names = { "SSH_TTY", "SSH_CONNECTION", "HERDR_PANE_ID", "REX_BLOCK" }
+	local saved, clipboard = {}, vim.g.clipboard
+	for _, name in ipairs(names) do
+		saved[name] = vim.env[name]
+		vim.env[name] = nil
+	end
+	vim.g.clipboard = nil
+	require("config.remote_clipboard").setup()
+	local local_clipboard = vim.g.clipboard
+	vim.env.REX_BLOCK = "block:test"
+	require("config.remote_clipboard").setup()
+	local rex_clipboard = vim.g.clipboard
+	for _, name in ipairs(names) do
+		vim.env[name] = saved[name]
+	end
+	vim.g.clipboard = clipboard
+	assert(local_clipboard == nil, "ordinary local clipboard was replaced")
+	assert(rex_clipboard.name == "OmarchyRemoteClipboard", "Rex clipboard was not configured")
+	assert(type(rex_clipboard.copy["+"]) == "function", "Rex copy handler is missing")
+end)
+
 check("keys: <leader>/ is the built-in gc toggle", function()
 	local rhs
 	for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
@@ -312,10 +334,10 @@ end)
 check("herdr: setup is a no-op outside a herdr pane", function()
 	local Config = require("sidekick.config")
 	local before = Config.cli.mux.backend
-	local orig = vim.env.HERDR_ENV
-	vim.env.HERDR_ENV = nil
+	local orig, pane, block = vim.env.HERDR_ENV, vim.env.HERDR_PANE_ID, vim.env.REX_BLOCK
+	vim.env.HERDR_ENV, vim.env.HERDR_PANE_ID, vim.env.REX_BLOCK = nil, nil, nil
 	require("config.herdr").setup()
-	vim.env.HERDR_ENV = orig
+	vim.env.HERDR_ENV, vim.env.HERDR_PANE_ID, vim.env.REX_BLOCK = orig, pane, block
 	assert(Config.cli.mux.backend == before, "backend was hijacked while outside herdr")
 end)
 
@@ -324,6 +346,8 @@ check("herdr: shell and TUI shortcuts open real panes", function()
 	local herdr = require("config.herdr")
 	local Util = require("sidekick.util")
 	local available, exec = herdr.available, Util.exec
+	local rex_block = vim.env.REX_BLOCK
+	vim.env.REX_BLOCK = nil
 	local calls = {}
 	herdr.available = function()
 		return true
@@ -340,6 +364,7 @@ check("herdr: shell and TUI shortcuts open real panes", function()
 	shell()
 	lazygit()
 	herdr.available, Util.exec = available, exec
+	vim.env.REX_BLOCK = rex_block
 
 	local split = {
 		"herdr",
@@ -364,6 +389,71 @@ check("herdr: shell and TUI shortcuts open real panes", function()
 		assert(vim.fn.maparg("<m-" .. dir .. ">", "n") == "", "local window navigation bypasses SUPER+hjkl")
 		assert(vim.fn.maparg("<m-" .. dir .. ">", "t") == "", "terminal navigation bypasses SUPER+hjkl")
 	end
+end)
+
+check("rex: Sidekick lifecycle, focus shortcut and replacement identity", function()
+	local fixture = dofile("tests/rex_fixture.lua")
+	local Session = require("sidekick.cli.session")
+	Session.setup()
+	local backends, attached = Session.backends, Session._attached
+	local select = require("sidekick.cli.ui.select")
+	local choose = select.select
+	local ok, err = pcall(function()
+		fixture.with(function(f)
+			Session.backends, Session._attached = {}, {}
+			Session.register("rex", f.rex)
+			f.config.cli.mux.backend = "rex"
+			select.select = function(opts) opts.cb({ tool = f.tool }) end
+			f.delay = 2
+			local focus = vim.fn.maparg("<leader>ai", "n", false, true).callback
+			assert(type(focus) == "function")
+			focus()
+			assert(vim.wait(1500, function() return f.count("focus") == 1 end), "new agent did not focus")
+			focus()
+			assert(vim.wait(1000, function() return f.count("focus") == 2 end), "attached agent did not focus")
+			assert(f.count("session.new_split") == 1, "focus created a duplicate pane")
+			local session = assert(vim.tbl_values(Session._attached)[1])
+			assert(session.external and session.backend == "rex" and session.started)
+			session:send("selection\nwith lines\n")
+			session:submit()
+			assert(f.count("send") == 1 and f.count("send-key") == 1)
+			f.errors.send = "exit"
+			local sent = pcall(function() session:send("failed"); session:submit() end)
+			assert(not sent and f.count("send-key") == 1)
+			f.errors.send = nil
+			f.procs[2].pid, f.process.foreground.pid = 25, 25
+			local discovered = Session.sessions()
+			assert(#discovered == 1 and discovered[1].id ~= session.id)
+			assert(not Session._attached[session.id] and not discovered[1]:is_attached(), "replacement inherited attachment")
+			assert(not pcall(function() session:send("stale") end))
+			assert(f.count("send") == 2, "stale selection reached replacement")
+			f.errors["session.new_split"] = "exit"
+			local failed = Session.new({ tool = f.tool, cwd = "/tmp" })
+			assert(not pcall(Session.attach, failed))
+			assert(not failed.started and not Session._attached[failed.id], "failed start became attached")
+		end, true)
+	end)
+	Session.backends, Session._attached, select.select = backends, attached, choose
+	assert(ok, err)
+end)
+
+check("rex: pane maps dispatch with Herdr nesting preserved", function()
+	local fixture = dofile("tests/rex_fixture.lua")
+	fixture.with(function(f)
+		vim.fn.maparg("<c-/>", "n", false, true).callback()
+		assert(f.creation.focus and f.creation.layout.block.options.command == nil)
+		vim.fn.maparg("<leader>gg", "n", false, true).callback()
+		assert(vim.deep_equal(f.creation.layout.block.options.command, { "lazygit" }))
+		local herdr = require("config.herdr")
+		vim.env.HERDR_ENV = "1"
+		assert(not f.rex.selected() and herdr.available())
+		local panes = herdr.panes
+		herdr.panes = function() return { { pane_id = "test-pane", agent = "pi", cwd = "/tmp", workspace_id = "test-workspace" } } end
+		assert(#herdr:sessions() == 1, "Sidekick colon-call lost Herdr sessions")
+		herdr.panes = panes
+		vim.env.TMUX = "nested"
+		assert(not herdr.available() and not f.rex.selected())
+	end, true)
 end)
 
 check("mail: IMAP STATUS counts, unread()/accounts(), MailUnread fires on change only", function()

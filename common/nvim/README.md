@@ -57,7 +57,7 @@ auto-imports it. Each spec returns a single table.
 | Code (LSP)     | `<leader>c`  | `ca` code action · `cR` rename file                       |
 | Diagnostics    | `<leader>d`  | `dj` / `dk` next/prev                                     |
 | Find           | `<leader>f`  | `ff` files · `fg` git files · `fk` keymaps · …            |
-| Git            | `<leader>g`  | `gg` lazygit (Herdr pane) · `gs` status · `gd` diff · `gB` browse |
+| Git            | `<leader>g`  | `gg` lazygit (Rex/Herdr pane) · `gs` status · `gd` diff · `gB` browse |
 | LSP            | `<leader>l`  | `lf` format · `lr` rename                                 |
 | Mail           | `<leader>m`  | (himalaya)                                                |
 | Obsidian       | `<leader>o`  | `oo` switch · `on` new · `og` grep                        |
@@ -70,6 +70,28 @@ Single direct chords: `<leader><space>` smart-find · `<leader>,` buffers ·
 `<leader>n` notifications · `<leader>w` save · `<leader>?` keymap search.
 
 LSP nav (no leader): `gd` def · `gD` decl · `gr` refs · `gI` impl · `gy` type · `K` hover · `gl` line diagnostics.
+
+Inside Rex, `<C-/>` (or `<C-_>`) opens a shell beside the editor and `<leader>gg`
+opens Lazygit, both in the current directory. The existing pane helper targets
+`REX_BLOCK` explicitly, so another client's focus cannot redirect the split.
+Sidekick also uses real Rex panes: `<leader>ai` starts/focuses Pi, `<leader>as`
+selects agents or sends a visual selection, and `<leader>af` sends file context.
+Discovery is limited to the editor's current Rex session on the local Linux/WSL
+server. Agents are identified by their process, not pane labels. Input is refused
+if the agent has exited, been replaced, been suspended, or yielded the foreground
+to a subprocess; retry when the agent owns terminal input again.
+
+Herdr inside Rex keeps using Herdr. With tmux/Zellij markers, Sidekick retains
+its usual backend and these pane shortcuts report unsupported nesting. Start
+Neovim directly in a clean Rex shell to use the Rex backend. A new agent has
+three seconds to become identifiable; a timeout leaves its pane for inspection
+and does not send the pending prompt. Check that pane before retrying.
+`tool.env` overrides are saved by Rex with the terminal: do not put secrets there.
+
+Rex sessions also use the OSC 52 clipboard provider for copies to the focused
+client. Paste retains the existing preference for a host Wayland clipboard
+when available; use the Rex app's Paste action for text copied on the phone.
+See [Rex migration](../../docs/rex-migration.md) for the remaining checks.
 
 ## Conventions
 

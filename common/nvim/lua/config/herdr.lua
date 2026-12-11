@@ -1,14 +1,9 @@
--- Adapter for herdr, the terminal workspace manager nvim runs inside — the
--- only place that knows herdr's CLI. It registers itself as a sidekick session
--- backend (sidekick ships tmux and zellij), so AI CLIs run in a real herdr
--- pane instead of an nvim `:terminal`.
---
--- Why that matters: nvim's libvterm drops the kitty graphics escapes that
--- @fadouse/pi-math emits for rendered LaTeX, and pi-tui refuses images
--- outright when $TMUX is set. A herdr pane is the only surface here that
--- draws them.
+-- Herdr Sidekick backend and the shared pane entry points used by Neovim.
+-- Rex is selected only in a direct Rex terminal; nested Herdr keeps its panes.
+-- Interactive tools stay outside Neovim so the real terminal handles graphics.
 local Config = require("sidekick.config")
 local Util = require("sidekick.util")
+local Rex = require("config.rex")
 
 ---@class sidekick.cli.muxer.Herdr: sidekick.cli.Session
 ---@field herdr_pane_id string
@@ -27,7 +22,7 @@ local IMAGE_ENV = { TERM_PROGRAM = "ghostty" }
 
 --- True when this nvim is running inside a herdr-managed pane.
 function M.available()
-  return vim.env.HERDR_ENV == "1" and vim.fn.executable("herdr") == 1
+  return Rex.in_herdr() and not Rex.other_mux() and vim.fn.executable("herdr") == 1
 end
 
 --- Run a herdr CLI command and return its decoded `result` object.
@@ -48,9 +43,17 @@ function M.panes()
   return res and res.panes or {}
 end
 
---- Open a focused herdr pane, optionally running a command in it.
+--- Open a focused Rex or Herdr pane, optionally running a command in it.
 ---@param cmd? string[]
 function M.open_pane(cmd)
+  if Rex.other_mux() then
+    Util.error("pane shortcuts are unsupported inside tmux or Zellij")
+    return
+  end
+  if Rex.selected() then
+    return Rex.open_pane(cmd)
+  end
+
   if not M.available() then
     Util.error("herdr is unavailable")
     return
@@ -88,7 +91,7 @@ end
 function M.sessions(panes)
   local tools = Config.tools()
   local ret = {} ---@type sidekick.cli.session.State[]
-  for _, pane in ipairs(panes or M.panes()) do
+  for _, pane in ipairs((panes ~= M and panes) or M.panes()) do
     -- herdr's agent labels match sidekick's tool names for the tools that
     -- exist in both; anything herdr knows and sidekick doesn't is skipped.
     local tool = pane.agent and tools[pane.agent]
@@ -196,6 +199,9 @@ end
 --- sidekick spec after `setup()`, because sidekick validates `mux.backend` (deferred)
 --- against its own two builtins and would reject "herdr" during setup.
 function M.setup()
+  if Rex.selected() then
+    return Rex.setup()
+  end
   if not M.available() then
     return
   end
@@ -205,6 +211,17 @@ function M.setup()
   vim.schedule(function()
     Config.cli.mux.backend = "herdr"
   end)
+end
+
+-- Upstream toggle only focuses embedded terminals, including after attachment.
+function M.focus_tool(name)
+  if Rex.selected() then
+    require("sidekick.cli.state").with(function(state)
+      state.session:attach()
+    end, { attach = true, filter = { name = name } })
+  else
+    require("sidekick.cli").toggle({ name = name, focus = true })
+  end
 end
 
 return M

@@ -8,8 +8,9 @@ local M = {}
 function M.setup()
 	local in_ssh = vim.env.SSH_TTY ~= nil or vim.env.SSH_CONNECTION ~= nil
 	local in_herdr = vim.env.HERDR_PANE_ID ~= nil
+	local in_rex = vim.env.REX_BLOCK ~= nil and vim.env.REX_BLOCK ~= ""
 
-	if not (in_ssh or in_herdr) then
+	if not (in_ssh or in_herdr or in_rex) then
 		return
 	end
 

@@ -218,8 +218,15 @@ To re-run later, `zfiles-update` (defined in the `shell` package's
 ### Personal devices over Tailscale
 
 The phone connects over Tailscale and SSH to the development laptop, where
-herdr and all development processes keep running. Enroll each device once;
+the multiplexer and development processes keep running. Enroll each device once;
 normal zfiles updates do not enroll devices or change network access.
+
+**Rex is the migration target.** Its Linux server can serve the Rex iPhone app
+now; the official Linux desktop client is still unavailable. See
+[Rex setup and migration TODOs](docs/rex-migration.md) for the tested setup,
+phone connection steps, and the feature checks required before removing Herdr
+and the existing desktop terminals. Existing Herdr sessions use the Rootshell
+instructions below during the transition.
 
 On a new **Omarchy** machine, run the existing installer in a terminal and
 follow its sign-in link:

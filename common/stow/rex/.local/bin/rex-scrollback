@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Search a specific Rex terminal's scrollback with the normal Neovim clipboard.
+set -euo pipefail
+uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
+if [[ $# != 2 || ! $1 =~ ^block:$uuid$ || ! $2 =~ ^session:$uuid$ ]]; then
+    echo 'Usage: rex-scrollback block:UUID session:UUID' >&2
+    exit 2
+fi
+umask 077
+file=$(mktemp "${TMPDIR:-/tmp}/rex-scrollback.XXXXXXXX")
+trap 'rm -f -- "$file"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+rex --autostart=false --timeout=5s capture -s "$2" -b "$1" --format=text --unwrap --trim > "$file"
+# Open only after config has loaded and persistence/modelines have been disabled.
+# Do not exec: the EXIT trap must remove the capture even when the editor fails.
+# shellcheck disable=SC2016 # Neovim expands its environment variable after startup.
+ZFILES_SCROLLBACK_FILE="$file" nvim -R -n -i NONE \
+    -c 'set nomodeline noswapfile noundofile' \
+    -c 'execute "noautocmd edit " . fnameescape($ZFILES_SCROLLBACK_FILE)' \
+    -c 'setlocal buftype=nofile bufhidden=wipe' \
+    -c 'normal! G'

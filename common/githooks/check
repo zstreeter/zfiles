@@ -39,6 +39,7 @@ if "${sc[@]}" --version >/dev/null 2>&1; then
     "${sc[@]}" -s bash common/stow/sandbox/.local/bin/* >&2 || bad "shellcheck: common/stow/sandbox/.local/bin"
     "${sc[@]}" -s sh common/stow/sandbox/.local/share/agent-sandbox/agent-job >&2 || bad "shellcheck: agent-job"
     "${sc[@]}" common/stow/scripts/.local/bin/{skills-sync,agent-skills} >&2 || bad "shellcheck: skills-sync/agent-skills"
+    "${sc[@]}" common/stow/rex/.local/bin/* tests/rex.sh >&2 || bad "shellcheck: Rex"
     "${sc[@]}" common/stow/sign/.local/bin/* >&2 || bad "shellcheck: common/stow/sign/.local/bin"
 fi
 

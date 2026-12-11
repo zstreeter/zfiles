@@ -490,6 +490,8 @@ if command -v magick qpdf pdftotext ps2pdf gpg >/dev/null; then
     SB gpgconf --kill all  # the throwaway keyring's agent would otherwise outlive the test
 fi
 
+bash tests/rex.sh || bad "Rex tests failed"
+
 bash tests/skills.sh || bad "skills integration tests failed"
 
 ((fails)) && { echo "unit: $fails failed" >&2; exit 1; }
