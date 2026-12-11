@@ -215,6 +215,72 @@ just what's running inside one of its panes.
 To re-run later, `zfiles-update` (defined in the `shell` package's
 `commands.sh`) pulls and re-bootstraps whichever checkout it finds.
 
+### Personal devices over Tailscale
+
+The phone connects over Tailscale and SSH to the development laptop, where
+herdr and all development processes keep running. Enroll each device once;
+normal zfiles updates do not enroll devices or change network access.
+
+On a new **Omarchy** machine, run the existing installer in a terminal and
+follow its sign-in link:
+
+```bash
+omarchy install service tailscale
+```
+
+This installs Tailscale, enables its service at boot, and adds Omarchy's panel
+and Taildrop integration. On other Linux machines you administer, follow
+[Tailscale's Linux installation instructions](https://tailscale.com/docs/install/linux),
+then run `sudo tailscale up` and sign in to the same personal tailnet.
+The root-less `--remote` bootstrap does not install system services.
+
+On a **personal development host** you want to log into, enable Tailscale SSH:
+
+```bash
+sudo tailscale set --ssh
+```
+
+This authenticates through your tailnet identity and SSH access policy.
+The default SSH policy permits access to your own devices with periodic
+browser verification; a customized policy must allow both network access and
+SSH access. See [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh).
+Use `set` to change this preference without resetting other Tailscale settings.
+
+Keep ordinary OpenSSH on hosts using `ssh-sandbox`: its forced commands and
+key restrictions depend on `authorized_keys`. Tailscale SSH takes over port 22
+on the tailnet address and does not use those restrictions. Such servers can
+still join Tailscale for connectivity without enabling Tailscale SSH.
+
+To find the host's login name and tailnet address, run these **on that host**:
+
+```bash
+id -un
+tailscale status
+tailscale ip -4
+```
+
+On the **iPhone**:
+
+1. Install Tailscale, sign in to the same tailnet, and enable its VPN connection.
+2. Install [Rootshell](https://github.com/kitknox/rootshell), the free, open-source
+   terminal client. In SSH Quick Connect, enter `user@hostname`, using the Linux
+   username and the host's Tailscale name (or its Tailscale IP), with port `22`.
+3. For a host with **Tailscale SSH enabled**, select Authentication → Method →
+   **None**. A blank password with the Password method fails Rootshell's form
+   validation. Ordinary OpenSSH hosts still need their SSH key or password.
+4. Select the existing herdr session, enable **Control Mode**, and **Attach**.
+   Save the connection as a Rootshell profile for future use. Use its native
+   tabs and workspace controls to navigate; see the
+   [herdr control-mode guide](https://github.com/kitknox/rootshell/blob/main/docs/herdr-control-mode.md).
+
+The laptop must stay powered on, awake, and connected. Herdr processes survive
+a phone disconnect, but not a laptop reboot. No router port forwarding is needed.
+
+Only these generic instructions belong in zfiles. Keep device names, tailnet
+addresses, account details, Rootshell profiles, auth keys, and Tailscale's
+machine identity/state on the devices or in private storage. Each new device
+gets its own identity through sign-in; never copy another device's daemon state.
+
 ### Agent sandbox on remote servers
 
 Agents never get your key or a forwarded agent. They get one dedicated key,
